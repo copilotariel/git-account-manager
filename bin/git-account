@@ -1,0 +1,409 @@
+#!/bin/bash
+# =============================================================================
+# 🚀 git-account - Git Account Manager
+# =============================================================================
+#
+# Description:
+#   Manage multiple Git accounts across different providers.
+#   Supports GitHub, GitLab, Bitbucket, Gitea, Azure DevOps, and custom hosts.
+#
+# Usage:
+#   git-account <account>             - Switch to account
+#   git-account add <name> [provider] - Add new account
+#   git-account edit <name>           - Edit account
+#   git-account remove <name>         - Remove account
+#   git-account list [-p provider]    - List accounts
+#   git-account providers             - List supported providers
+#   git-account test <account>        - Test SSH connection
+#   git-account help                  - Show help
+#
+# =============================================================================
+
+# =============================================================================
+# INITIALIZATION
+# =============================================================================
+
+# Get the directory where this script is located
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Try to find lib directory
+if [ -d "$SCRIPT_DIR/../lib" ] && [ -f "$SCRIPT_DIR/../lib/colors.sh" ]; then
+    # Running from bin/ in project
+    LIB_DIR="$SCRIPT_DIR/../lib"
+elif [ -d "$SCRIPT_DIR/lib" ]; then
+    # Running from project root
+    LIB_DIR="$SCRIPT_DIR/lib"
+elif [ -d "/usr/local/lib/git-account-manager" ]; then
+    # Global installation
+    LIB_DIR="/usr/local/lib/git-account-manager"
+elif [ -d "$HOME/.local/lib/git-account-manager" ]; then
+    # Local installation
+    LIB_DIR="$HOME/.local/lib/git-account-manager"
+else
+    echo "❌ Error: Cannot find lib directory"
+    echo "Expected: /usr/local/lib/git-account-manager"
+    exit 1
+fi
+
+# Source required libraries
+source "$LIB_DIR/colors.sh"
+source "$LIB_DIR/config.sh"
+source "$LIB_DIR/providers.sh"
+source "$LIB_DIR/ssh.sh"
+source "$LIB_DIR/gpg.sh"
+source "$LIB_DIR/git.sh"
+source "$LIB_DIR/accounts.sh"
+
+# Initialize configuration
+init_config
+
+# =============================================================================
+# COMMAND HANDLERS
+# =============================================================================
+
+# Show help message
+cmd_help() {
+    echo "🚀 Git Account Manager v4.0.2"
+    echo "=============================="
+    echo ""
+    echo "Manage multiple Git accounts across different providers."
+    echo ""
+    print_header "🌐 Supported Providers:"
+    echo "  🐙 GitHub     (github.com)"
+    echo "  🦊 GitLab     (gitlab.com, self-hosted)"
+    echo "  🪣 Bitbucket  (bitbucket.org)"
+    echo "  🍵 Gitea      (self-hosted)"
+    echo "  ☁️  Azure      (dev.azure.com)"
+    echo "  🔧 Custom     (any Git host)"
+    echo ""
+    print_header "📋 Account Commands:"
+    echo "  git-account <account>           Switch to specified account"
+    echo "  git-account list                List all configured accounts"
+    echo "  git-account list -p <provider>  List accounts by provider"
+    echo "  git-account add <name>          Add a new account interactively"
+    echo "  git-account add <name> <prov>   Add account with preset provider"
+    echo "  git-account edit <name>         Edit an existing account"
+    echo "  git-account remove <name>       Remove an account"
+    echo "  git-account test <account>      Test SSH connection"
+    echo ""
+    print_header "🌐 Provider Commands:"
+    echo "  git-account providers           List all supported providers"
+    echo ""
+    print_header "🔐 GPG Commands:"
+    echo "  git-account list-gpg            List available GPG keys"
+    echo "  git-account create-gpg          Create a new GPG key"
+    echo "  git-account export-gpg [ID]     Export GPG public key"
+    echo ""
+    print_header "📖 Help:"
+    echo "  git-account help                Show this help"
+    echo "  git-account --version           Show version"
+    echo ""
+    echo "📚 Documentation: https://github.com/copilotariel/git-account-manager"
+    echo ""
+    print_header "💡 Examples:"
+    echo "  git-account personal            # Switch to 'personal' account"
+    echo "  git-account add work gitlab     # Add GitLab account"
+    echo "  git-account list -p github      # List only GitHub accounts"
+}
+
+# Show version
+cmd_version() {
+    echo "Git Account Manager v4.0.2"
+    echo "Supports: GitHub, GitLab, Bitbucket, Gitea, Azure DevOps, Custom"
+}
+
+# List providers
+cmd_providers() {
+    provider_list_all
+}
+
+# List GPG keys
+cmd_list_gpg() {
+    print_header "🔐 GPG Keys Available"
+    gpg_list_keys
+}
+
+# Create GPG key
+cmd_create_gpg() {
+    print_header "🔐 Creating GPG Key"
+    gpg_create_key_interactive
+}
+
+# Export GPG key
+cmd_export_gpg() {
+    local key_id="$1"
+    print_header "🔐 Export GPG Key"
+    
+    if [ -z "$key_id" ]; then
+        echo "Available keys:"
+        gpg_list_keys
+        echo ""
+        read -p "Enter GPG key ID to export: " key_id
+    fi
+    
+    if [ -n "$key_id" ]; then
+        echo "Public key for $key_id:"
+        print_separator
+        gpg_export_public_key "$key_id"
+        print_separator
+    fi
+}
+
+# Test account SSH connection
+cmd_test() {
+    local account="$1"
+    
+    if [ -z "$account" ]; then
+        print_error "Account name required"
+        print_tip "Usage: git-account test <account_name>"
+        return 1
+    fi
+    
+    if ! config_account_exists "$account"; then
+        print_error "Account '$account' not found"
+        return 1
+    fi
+    
+    local provider=$(config_get_provider "$account")
+    local host=$(config_get_host "$account")
+    local ssh_key=$(config_get "$account" "ssh_key")
+    local emoji=$(provider_emoji "$provider")
+    local provider_name=$(provider_display_name "$provider")
+    
+    print_header "🔗 Testing SSH Connection"
+    echo "$emoji Provider: $provider_name"
+    echo "🌐 Host: $host"
+    echo "🔑 Key: $ssh_key"
+    echo ""
+    
+    local result=$(ssh_test_connection_host "$ssh_key" "$host")
+    local exit_code=$?
+    
+    if [ $exit_code -eq 0 ]; then
+        print_success "Connection successful!"
+        echo "   Authenticated as: $result"
+    else
+        print_error "Connection failed"
+        echo "   $result"
+        print_tip "Check that your SSH key is added to $provider_name"
+    fi
+}
+
+# Setup GitHub CLI
+cmd_setup_gh() {
+    print_header "🐙 GitHub CLI Setup"
+    
+    if ! command -v gh &> /dev/null; then
+        print_error "GitHub CLI (gh) is not installed"
+        echo ""
+        echo "Install it from: https://cli.github.com/"
+        echo ""
+        echo "Or on Linux:"
+        echo "  sudo apt install gh        # Debian/Ubuntu"
+        echo "  sudo dnf install gh        # Fedora"
+        echo "  brew install gh            # Homebrew"
+        return 1
+    fi
+    
+    echo "GitHub CLI is installed: $(gh --version | head -1)"
+    echo ""
+    echo "To authenticate, run:"
+    echo "  gh auth login"
+    echo ""
+    echo "To add additional accounts:"
+    echo "  gh auth login --hostname github.com"
+}
+
+# Setup GitLab CLI
+cmd_setup_glab() {
+    print_header "🦊 GitLab CLI Setup"
+    
+    if ! command -v glab &> /dev/null; then
+        print_error "GitLab CLI (glab) is not installed"
+        echo ""
+        echo "Install it from: https://gitlab.com/gitlab-org/cli"
+        echo ""
+        echo "Or:"
+        echo "  brew install glab          # Homebrew"
+        echo "  snap install glab          # Snap"
+        return 1
+    fi
+    
+    echo "GitLab CLI is installed: $(glab --version 2>/dev/null | head -1)"
+    echo ""
+    echo "To authenticate, run:"
+    echo "  glab auth login"
+    echo ""
+    echo "For self-hosted GitLab:"
+    echo "  glab auth login --hostname gitlab.mycompany.com"
+}
+
+# List accounts command
+cmd_list_accounts() {
+    local provider=""
+    
+    # Parse flags
+    while [[ "$#" -gt 0 ]]; do
+        case $1 in
+            -p|--provider)
+                provider="$2"
+                shift 2
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+    
+    account_list "$provider"
+}
+
+# Edit account
+cmd_edit_account() {
+    local account_name="$1"
+    
+    if [ -z "$account_name" ]; then
+        print_error "Account name required"
+        print_tip "Usage: git-account edit <name>"
+        return 1
+    fi
+    
+    if ! config_account_exists "$account_name"; then
+        print_error "Account '$account_name' not found"
+        return 1
+    fi
+    
+    print_header "✏️ Editing account: $account_name"
+    
+    # Get current values
+    local provider=$(config_get_provider "$account_name")
+    local host=$(config_get_host "$account_name")
+    local email=$(config_get "$account_name" "email")
+    local username=$(config_get "$account_name" "username")
+    local ssh_key=$(config_get "$account_name" "ssh_key")
+    local cli_user=$(config_get_cli_user "$account_name")
+    local gpg_key=$(config_get "$account_name" "gpg_key")
+    
+    echo "Current values (press Enter to keep):"
+    echo ""
+    
+    read -p "📧 Email [$email]: " new_email
+    read -p "👤 Username [$username]: " new_username
+    read -p "🔑 SSH key [$ssh_key]: " new_ssh_key
+    read -p "🌐 Host [$host]: " new_host
+    read -p "👤 CLI user [$cli_user]: " new_cli_user
+    read -p "🔐 GPG key [$gpg_key]: " new_gpg_key
+    
+    # Update values (keep old if empty)
+    [ -n "$new_email" ] && config_set "$account_name" "email" "$new_email"
+    [ -n "$new_username" ] && config_set "$account_name" "username" "$new_username"
+    [ -n "$new_ssh_key" ] && config_set "$account_name" "ssh_key" "$new_ssh_key"
+    [ -n "$new_host" ] && config_set "$account_name" "host" "$new_host"
+    [ -n "$new_cli_user" ] && config_set "$account_name" "cli_user" "$new_cli_user"
+    [ -n "$new_gpg_key" ] && config_set "$account_name" "gpg_key" "$new_gpg_key"
+    
+    # Update SSH config entry
+    local ssh_alias=$(provider_ssh_alias "$account_name" "$provider" "${new_host:-$host}")
+    ssh_add_config_entry "$ssh_alias" "${new_host:-$host}" "${new_ssh_key:-$ssh_key}" "$account_name"
+    
+    print_success "Account '$account_name' updated!"
+}
+
+# Remove account
+cmd_remove_account() {
+    local account_name="$1"
+    
+    if [ -z "$account_name" ]; then
+        print_error "Account name required"
+        print_tip "Usage: git-account remove <name>"
+        return 1
+    fi
+    
+    if ! config_account_exists "$account_name"; then
+        print_error "Account '$account_name' not found"
+        return 1
+    fi
+    
+    # Get provider info for SSH cleanup
+    local provider=$(config_get_provider "$account_name")
+    local host=$(config_get_host "$account_name")
+    local ssh_alias=$(provider_ssh_alias "$account_name" "$provider" "$host")
+    
+    read -p "Are you sure you want to remove '$account_name'? (y/n): " confirm
+    
+    if [[ $confirm =~ ^[Yy]$ ]]; then
+        # Remove SSH config entry
+        ssh_remove_config_entry "$ssh_alias"
+        
+        # Remove from config
+        config_remove_account "$account_name"
+        print_success "Account '$account_name' removed"
+    else
+        echo "Cancelled"
+    fi
+}
+
+# =============================================================================
+# MAIN
+# =============================================================================
+
+main() {
+    local command="${1:-}"
+    
+    case "$command" in
+        ""|help|--help|-h)
+            cmd_help
+            ;;
+        --version|-v)
+            cmd_version
+            ;;
+        providers|list-providers)
+            cmd_providers
+            ;;
+        list-accounts|list|ls)
+            shift
+            cmd_list_accounts "$@"
+            ;;
+        list-grouped|grouped)
+            account_list_grouped
+            ;;
+        add-account|add)
+            shift
+            account_add "$@"
+            ;;
+        edit-account|edit)
+            shift
+            cmd_edit_account "$@"
+            ;;
+        remove-account|remove|rm)
+            shift
+            cmd_remove_account "$@"
+            ;;
+        test)
+            shift
+            cmd_test "$@"
+            ;;
+        list-gpg|gpg-list)
+            cmd_list_gpg
+            ;;
+        create-gpg|gpg-create)
+            cmd_create_gpg
+            ;;
+        export-gpg|gpg-export)
+            shift
+            cmd_export_gpg "$@"
+            ;;
+        setup-gh|gh-setup)
+            cmd_setup_gh
+            ;;
+        setup-glab|glab-setup)
+            cmd_setup_glab
+            ;;
+        *)
+            # Treat as account name to switch to
+            account_switch "$command"
+            ;;
+    esac
+}
+
+main "$@"
